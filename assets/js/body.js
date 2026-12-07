@@ -149,6 +149,8 @@
       return {
         arch: t.arch,
         n: b_num(t.tray_number, 0),
+        // Set label from the API ("B2"); the rolling number only sorts and matches.
+        label: t.tray_label || ("#" + b_num(t.tray_number, 0)),
         planned: t.planned_days == null ? null : b_num(t.planned_days, null),
         from: dparse(t.started_on),
         current: t.is_current,
@@ -493,8 +495,8 @@
         var prev = list[i - 1];
         var label = arch.charAt(0).toUpperCase() + arch.slice(1);
 
-        parts.push(label + " → <b>#" + t.n + "</b>");
-        parts.push("#" + prev.n + ' <span class="nw">worn <b>' + prev.days + (prev.days === 1 ? " day" : " days") + "</b></span>" +
+        parts.push(label + " → <b>" + t.label + "</b>");
+        parts.push(prev.label + ' <span class="nw">worn <b>' + prev.days + (prev.days === 1 ? " day" : " days") + "</b></span>" +
           (prev.avg != null ? ', <span class="nw">avg <b>' + t_dur(prev.avg * 6e4) + "</b></span>" : ""));
       });
     });
@@ -570,7 +572,7 @@
         return '<div><p class="bread__v">—<small>' + label + "</small></p><p class=\"bread__n\">no tray</p></div>";
       }
 
-      return '<div><p class="bread__v">#' + t.n + "<small>" + label + "</small></p>" +
+      return '<div><p class="bread__v">' + t.label + "<small>" + label + "</small></p>" +
         '<p class="bread__n">day ' + t.days + (t.planned ? " of " + t.planned : "") + "</p></div>";
     }
 
