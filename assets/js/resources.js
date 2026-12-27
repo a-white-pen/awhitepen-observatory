@@ -25,7 +25,8 @@
       t_offset = shared.t_offset, t_v = shared.t_v, t_range = shared.t_range,
       t_chip = shared.t_chip, chev = shared.chev, card = shared.card;
   var live = null;
-  var requested = false;
+  var loading = false;
+  var loadedAt = 0;
 
   var st = {
     m: 0,
@@ -180,7 +181,7 @@
     return addDays(d, -((d.getDay() + 6) % 7));
   }
 
-  function parse(payload) {
+  function parse(payload, asOf) {
     var place = payload.location || {};
 
     var rows = (payload.spend || []).map(function (r) {
@@ -210,7 +211,11 @@
 
     rows.sort(function (a, b) { return a.date - b.date || 0; });
 
-    var now = new Date();
+    // Match the reporting date on the dashboard, even for readers overseas.
+    var localDay = new Intl.DateTimeFormat("en-CA", {
+      timeZone: place.timezone || "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit"
+    }).format(asOf).split("-");
+    var now = new Date(+localDay[0], +localDay[1] - 1, +localDay[2]);
     var endY = now.getFullYear();
     var endM = now.getMonth() + 1;
     var y = rows.length ? rows[0].y : endY;
@@ -227,7 +232,6 @@
       city: place.city,
       tz: place.timezone || "Asia/Singapore",
       months: months,
-      recordStart: (payload.window || {}).record_start || null,
       windowStart: (payload.window || {}).window_start || null
     };
   }
@@ -340,7 +344,7 @@
       off += len;
     });
 
-    return '<div class="rdonut" style="width:' + size + "px;height:" + size + 'px">' +
+    return '<div class="rdonut" style="width:' + size + 'px">' +
       '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + " " + size + '">' + segs + "</svg>" +
       '<div class="btip" data-dtip hidden data-key="' + esc(R0.key) + '"></div><div class="rdonut__c"><span class="rdonut__k">' + esc(R0.key) + "</span>" +
       '<span class="rdonut__v">' + money(R0.tot) + '</span><span class="rdonut__n">' + R0.note + "</span></div></div>";
@@ -367,21 +371,21 @@
   }
 
   function hero(m) {
-    return card(whead("TOTAL SPEND", "", m.partial ? "so far this month" : "") + mnav() +
+    return card(whead("TOTAL SPEND", "") + mnav() +
       '<div class="dhero"><div class="dhero__l">' +
-        '<p class="rrec__k">Spent so far</p>' +
+        '<p class="rrec__k">' + (m.partial ? "Spent so far" : "Spent in " + MONTHS[m.mo - 1]) + "</p>" +
         '<p class="hero-amt">' + money(m.total) + "</p>" +
         '<p class="dhero__eq"><span><i class="dsw--day"></i>Day-to-day ' + money(m.day) + "</span>" +
         '<span class="dplus">+</span><span><i class="dsw--fixed"></i>Fixed costs ' + money(m.fixedTot) + "</span>" +
         (m.oneTot ? '<span class="dplus">+</span><span><i class="dsw--oneoff"></i>One-offs ' + money(m.oneTot) + "</span>" : "") + "</p>" +
       '</div><div class="dhero__r">' +
-        '<p class="whead__k">ONE-OFF EXPENSES THIS MONTH</p>' +
-        (m.one.length ? '<p class="done__v">' + money(m.oneTot) + "<small>one-off</small></p>" +
+        '<p class="whead__k">ONE-OFF EXPENSES</p>' +
+        (m.one.length ? '<p class="done__v">' + money(m.oneTot) + "</p>" +
           m.one.slice().sort(function (a, b) { return a.date - b.date; }).map(function (o) {
             var sub = [o.s, dm(o.date)].filter(Boolean).join(" · ");
             return '<div class="ritem"><span>' + esc(shop(o)) + "<em>" + esc(sub) + "</em></span><span>" + money(o.a) + "</span></div>";
           }).join("")
-         : '<p class="done__v done__v--q">None<small>one-off</small></p>') +
+         : '<p class="done__v done__v--q">None</p>') +
       "</div></div>");
   }
 
@@ -491,14 +495,8 @@
 
   function tIdx(ALLD) {
     var R = ranges(st.view, ALLD);
-
-    if (st.ti == null) {
-      var lab = live.months[st.m].label;
-      R.forEach(function (x, k) { if (x.label === lab) { st.ti = k; } });
-      if (st.ti == null) { st.ti = R.length - 1; }
-    }
-
-    return { R: R, i: Math.max(0, Math.min(R.length - 1, st.ti)) };
+    var i = st.ti == null ? R.length - 1 : st.ti;
+    return { R: R, i: Math.max(0, Math.min(R.length - 1, i)) };
   }
 
   function history() {
@@ -589,11 +587,11 @@
   function notes() {
     var lines = [
       ["Everything is shown in SGD", "SGD is B’s home currency, and where she has earned most of her money over her lifetime, with only small amounts in USD and AUD."],
-      ["Which day a purchase counts", "Spending is dated by the local time where B was when the purchase happened. This matches the rest of the dashboard."],
+      ["Which day a purchase counts", "Purchase dates use the dashboard’s current time zone."],
       ["Cash", "Cash spending uses the actual money-changer rate B received. Cash is matched first-in-first-out: the earliest currency bought is treated as the earliest currency spent. For example, if B exchanged THB twice at different rates, the first baht spent is matched against the first batch of baht she bought."],
       ["Electronic payments — cards, PromptPay, DuitNow, etc.", "Purchases on YouTrip, HSBC, Trust and similar cards are converted at the bank’s posted rate at the moment of payment. Bank transfers such as PromptPay and DuitNow are also converted using the bank or payment provider’s posted rate, which may differ slightly from the card rate."],
       ["Fixed monthly costs", "Rent, subscriptions, phone bills, insurance and instalments are stored once and applied automatically. Instalments stop after the final payment."],
-      ["Insurance", "Currently an estimated tally of cash premiums, excluding CPF-paid components. Will be reconciled later. B also holds paid-up whole-life cover she finished paying off in 5 years in her youth. <a href=\"#\">Why she did that →</a> <span class=\"tsoon\">coming soon</span>"]
+      ["Insurance", "Currently an estimated tally of cash premiums, excluding CPF-paid components. Will be reconciled later. B also holds paid-up whole-life cover she finished paying off in 5 years in her youth. Why she did that <span class=\"tsoon\">coming soon</span>"]
     ];
 
     return card(whead("", "Currency &amp; spending rules") +
@@ -607,10 +605,8 @@
   /* ---------- empty state ---------- */
 
   function empty(m) {
-    var since = live.recordStart ? "Spending has been tracked since " + longDate(live.recordStart) + ", and the" : "The";
-    var from = live.windowStart ? " — from " + longDate(live.windowStart) + " onwards" : "";
-    return '<p class="rempty">Nothing recorded for ' + m.label + ". " + since +
-      " observatory shows the last six months" + from + ".</p>";
+    var from = live.windowStart ? " since " + longDate(live.windowStart) : " in the last six months";
+    return '<p class="rempty">Nothing recorded for ' + m.label + ". Purchases shown cover dates" + from + ".</p>";
   }
 
   /* ---------- render ---------- */
@@ -653,29 +649,47 @@
   /* ---------- load ---------- */
 
   function showFailure(kind) {
-    requested = false;
-
     if (shared) {
       shared.clearSkeleton(panel);
       shared.showFailure(panel, kind || "server", settings.label || "", load);
     }
   }
 
+  // Follow the latest period, but keep older selections when the window rolls.
+  function refresh(next) {
+    function monthIndex(index) {
+      if (!live || index === live.months.length - 1) return next.months.length - 1;
+      var selected = live.months[index].mk;
+      return Math.max(0, next.months.findIndex(function (m) { return m.mk === selected; }));
+    }
+
+    var previous = live && st.ti != null && ranges(st.view, allDays());
+    var selected = previous && st.ti < previous.length - 1 ? previous[st.ti].from : null;
+    st.m = monthIndex(st.m);
+    st.sm = monthIndex(st.sm);
+    live = next;
+    st.ti = null;
+    if (selected) {
+      var periods = ranges(st.view, allDays());
+      st.ti = Math.max(0, periods.findIndex(function (r) { return +r.from === +selected; }));
+    }
+  }
+
   function load() {
-    if (requested) {
+    if (live) {
       window.requestAnimationFrame(function () {
         shared.markOverflow(panel);
       });
-      return;
+      if (Date.now() - loadedAt < 60000) return;
     }
-
-    requested = true;
+    if (loading) return;
 
     if (!settings.url) {
       showFailure("server");
       return;
     }
 
+    loading = true;
     fetch(settings.url, { credentials: "omit" })
       .then(function (response) {
         if (!response.ok) {
@@ -685,13 +699,16 @@
         return response.json();
       })
       .then(function (json) {
-        live = parse(json.data || {});
-        st.m = live.months.length - 1;
-        st.sm = live.months.length - 1;
+        var next = parse(json.data || {}, new Date(json.refreshed_at));
+        if (!next.months.length) throw new Error("No reporting month");
+        refresh(next);
         render();
+        loading = false;
+        loadedAt = Date.now();
         window.awhitepenShared.clearSkeleton(panel);
       })
       .catch(function (error) {
+        loading = false;
         console.error("status: resources failed", error);
 
         if (!live) {

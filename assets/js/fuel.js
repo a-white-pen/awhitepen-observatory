@@ -22,6 +22,7 @@
   var live = null;
   var rendered = false;
   var loading = false;
+  var loadedAt = 0;
 
   /* ---------- the macros, in the order the design shows them ---------- */
 
@@ -174,7 +175,7 @@
     return new Date(dayKey + "T12:00:00Z");
   }
 
-  function parse(payload) {
+  function parse(payload, asOf) {
     var place = payload.location || {};
     var rows = payload.days || [];
     var mealRows = payload.meals || [];
@@ -245,31 +246,9 @@
 
     newest.partial = new Intl.DateTimeFormat("en-CA", {
       timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit"
-    }).format(new Date()) === newest.ds;
+    }).format(asOf) === newest.ds;
 
-    // The 7 complete days ending yesterday. Today is partial, so it is excluded.
-    var complete = days.filter(function (d) {
-      return !d.partial;
-    });
-
-    var window7 = complete.slice(-7);
-    var avg = null;
-
-    if (window7.length === 7) {
-      avg = {};
-
-      KEYS.forEach(function (k) {
-        var got = window7.filter(function (d) {
-          return d.t[k] != null;
-        });
-
-        avg[k] = got.length ? got.reduce(function (s, d) { return s + d.t[k]; }, 0) / got.length : null;
-      });
-
-    }
-
-    return { city: place.city, tz: place.timezone || "Asia/Singapore",
-             days: days, n: days.length, avg: avg, nights: nights };
+    return { city: place.city, tz: tz, days: days, n: days.length, nights: nights };
   }
 
   /* ---------- shared chrome ---------- */
@@ -314,11 +293,23 @@
       (t[2] === "floor" ? "" : '<span class="fsc__tick" style="left:' + L(t[1]) + '%"></span>') + "</div>";
   }
 
-  function reads() {
-    var avg = live.avg;
+  function dailyAverage(days, key) {
+    var recorded = days.filter(function (d) { return d.t[key] != null; });
+    if (!recorded.length) return null;
+    return recorded.reduce(function (sum, d) { return sum + d.t[key]; }, 0) / recorded.length;
+  }
+
+  function reads(end) {
+    // Keep the current summary on completed days. Past pages use their own dates.
+    if (live.days[end - 1].partial) end -= 1;
+    var days = live.days.slice(Math.max(0, end - WEEK), end);
+    var avg = {};
+    KEYS.forEach(function (k) { avg[k] = dailyAverage(days, k); });
+    var period = days.length ? "Daily averages · " + dmy(days[0].date) +
+      (days.length > 1 ? " – " + dmy(days[days.length - 1].date) : "") : "No completed days yet";
 
     var lead = LEAD.map(function (k) {
-      var v = avg ? avg[k] : null;
+      var v = avg[k];
 
       return "<div><p class=\"fkey\"><i style=\"background:" + COL[k] + '"></i>' + NAME[k] + "</p>" +
         '<p class="fval">' + fv(k, v) + "<small>" + UNIT[k] + "</small></p>" +
@@ -328,10 +319,10 @@
 
     var quiet = QUIET.map(function (k) {
       return '<div><p class="fkey fkey--sm"><i style="background:' + COL[k] + '"></i>' + NAME[k] + "</p>" +
-        '<p class="fval fval--sm">' + fv(k, avg ? avg[k] : null) + "<small>" + UNIT[k] + "</small></p></div>";
+        '<p class="fval fval--sm">' + fv(k, avg[k]) + "<small>" + UNIT[k] + "</small></p></div>";
     }).join("");
 
-    return '<p class="favgl__k">7-day average, per day</p>' +
+    return '<p class="favgl__k">' + period + '</p>' +
       '<div class="fhero">' + lead + "</div>" +
       '<div class="fquiet">' + quiet + "</div>";
   }
@@ -387,11 +378,7 @@
 
     // Today counts. It is a running total rather than a finished day, so the line
     // sits low in the morning and climbs as she eats.
-    var full = data.filter(function (d) {
-      return d.t[key] != null;
-    });
-
-    var av = full.length ? full.reduce(function (a, d) { return a + d.t[key]; }, 0) / full.length : null;
+    var av = dailyAverage(data, key);
     var s = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">';
     var step = nice(mx, 4);
 
@@ -453,12 +440,12 @@
 
     return card(
       whead("MACRO SUMMARY") +
-      reads() +
+      reads(hi) +
       '<div class="fbarhead"><span class="brng brng--scroll">' + keys + "</span></div>" +
       pan("bars", state.bars, pages(), dmy(a.date) + " – " + dmy(b.date)) +
       '<div class="bpane" data-fplot="bars" data-h="300"><div class="bscroll" data-scroll></div><div class="btip" data-btip hidden></div></div>' +
       '<div class="legend"><span class="legend__i"><span class="legend__sw" style="background:' + COL[state.key] + '"></span>each day</span>' +
-      '<span class="legend__i"><span class="legend__sw legend__sw--dotline" style="border-top-color:' + COL[state.key] + '"></span>average of days shown</span>' +
+      '<span class="legend__i"><span class="legend__sw legend__sw--dotline" style="border-top-color:' + COL[state.key] + '"></span>' + (b.partial && b.t[state.key] != null ? "average including today so far" : "average of days shown") + '</span>' +
       (TGT[state.key] ? '<span class="legend__i"><span class="legend__sw legend__sw--target"></span>target</span>' : "") +
       "</div>"
     );
@@ -820,7 +807,7 @@
         drawPlot();
         shared.markOverflow(panel);
       });
-      return;
+      if (Date.now() - loadedAt < 60000) return;
     }
 
     if (loading) {
@@ -843,15 +830,15 @@
         return response.json();
       })
       .then(function (json) {
-        live = parse(json.data || {});
-        loading = false;
+        var next = parse(json.data || {}, new Date(json.refreshed_at));
+        if (!next) throw new Error("No fuel data");
 
-        if (!live) {
-          showFailure("server");
-          return;
-        }
-
+        live = next;
+        state.bars = Math.min(state.bars, pages());
+        state.log = Math.min(state.log, live.n - 1);
         render();
+        loading = false;
+        loadedAt = Date.now();
         rendered = true;
         window.awhitepenShared.clearSkeleton(panel);
       })

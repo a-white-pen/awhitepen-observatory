@@ -364,7 +364,7 @@ function awhitepen_enqueue_assets() {
 
 		// Everything more than one dashboard needs — macro targets, fixed monthly
 		// costs, formatting, the skeleton, the failure card — lives in one script
-		// the other four depend on.
+		// all five tabs depend on.
 		wp_enqueue_script(
 			'awhitepen-status-shared',
 			AWHITEPEN_URI . '/assets/js/status-shared.js',
@@ -409,9 +409,18 @@ function awhitepen_enqueue_assets() {
 			)
 		);
 
+		wp_enqueue_script(
+			'awhitepen-mind-sleep',
+			AWHITEPEN_URI . '/assets/js/mind-sleep.js',
+			array( 'awhitepen-status-shared' ),
+			awhitepen_asset_version( '/assets/js/mind-sleep.js' ),
+			true
+		);
+
 		// handle => [ endpoint, the name the failure card shows ].
 		$status_scripts = array(
 			'status'    => array( 'today', __( 'TODAY', 'awhitepen' ) ),
+			'mind'      => array( 'mind', __( 'MIND', 'awhitepen' ) ),
 			'body'      => array( 'body', __( 'BODY', 'awhitepen' ) ),
 			'fuel'      => array( 'fuel', __( 'FUEL', 'awhitepen' ) ),
 			'resources' => array( 'resources', __( 'RESOURCES', 'awhitepen' ) ),
@@ -419,11 +428,12 @@ function awhitepen_enqueue_assets() {
 
 		foreach ( $status_scripts as $name => $script ) {
 			$file = '/assets/js/' . $name . '.js';
+			$url  = apply_filters( 'awhitepen_dashboard_api_url', awhitepen_status_api_url( $script[0] ), $script[0] );
 
 			wp_enqueue_script(
 				'awhitepen-' . $name,
 				AWHITEPEN_URI . $file,
-				array( 'awhitepen-status-shared' ),
+				array( 'mind' === $name ? 'awhitepen-mind-sleep' : 'awhitepen-status-shared' ),
 				awhitepen_asset_version( $file ),
 				true
 			);
@@ -432,7 +442,7 @@ function awhitepen_enqueue_assets() {
 				'awhitepen-' . $name,
 				'awhitepen' . ucfirst( $name ),
 				array(
-					'url'   => awhitepen_status_api_url( $script[0] ),
+					'url'   => $url,
 					'label' => $script[1],
 				)
 			);
