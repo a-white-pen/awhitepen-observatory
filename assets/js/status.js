@@ -19,7 +19,7 @@
 
   var settings = window.awhitepenStatus || {};
   var live = null;
-  var rendered = false;
+  var rendered = false, loading = false;
 
   /* ---------- formatting ---------- */
 
@@ -141,7 +141,9 @@
       return {
         from: n.bed_from ? new Date(n.bed_from) : null,
         to: n.bed_to ? new Date(n.bed_to) : null,
-        min: n.in_bed_min
+        asleep: n.asleep_min,
+        sleepFrom: n.asleep_from ? new Date(n.asleep_from) : null,
+        sleepTo: n.asleep_to ? new Date(n.asleep_to) : null
       };
     });
 
@@ -153,14 +155,13 @@
 
     var sessions = (payload.attention || []).map(function (s) {
       return {
-        category: s.category,
+        category: Object.prototype.hasOwnProperty.call(CATEGORIES, s.category) ? s.category : "other",
         from: new Date(s.started_at),
         to: s.ended_at ? new Date(s.ended_at) : null
       };
     });
 
-    // The newest night is still open while B is in bed, which is how the page
-    // knows she is asleep.
+    // An open bed log says B is in bed. Only the ring can supply time asleep.
     var newest = nights.length ? nights[nights.length - 1] : null;
     var awake = !newest || newest.to !== null;
 
@@ -175,6 +176,7 @@
       country: place.country,
       tz: place.timezone || "Asia/Singapore",
       awake: awake,
+      asOf: payload.window && payload.window.as_of ? new Date(payload.window.as_of) : null,
       woke: woke,
       since: awake ? woke : newest.from,
       category: open,
@@ -214,7 +216,8 @@
     }
 
     var from = live.from.getTime();
-    var to = (live.to || new Date()).getTime();
+    var to = (live.to || live.asOf || new Date()).getTime();
+    var elapsedMs = 0;
     var totals = {};
 
     live.sessions.forEach(function (s) {
@@ -225,7 +228,10 @@
         return;
       }
 
-      totals[s.category] = (totals[s.category] || 0) + Math.round((b - a) / 6e4);
+      // Match MIND's cumulative rounding instead of rounding every session.
+      var before = Math.round(elapsedMs / 6e4);
+      elapsedMs += b - a;
+      totals[s.category] = (totals[s.category] || 0) + Math.round(elapsedMs / 6e4) - before;
     });
 
     var list = Object.keys(totals).map(function (k) {
@@ -258,7 +264,7 @@
   }
 
   function elapsed() {
-    return live && live.since ? t_dur(new Date() - live.since) : "";
+    return live && live.since ? t_dur((live.asOf || new Date()) - live.since) : "";
   }
 
   function actInner() {
@@ -280,29 +286,52 @@
     return '<div class="tcl__v">' + t_dur(d.logged * 6e4) + "<small>" + (live.awake ? "tracked today" : "tracked while awake") + "</small></div>" +
       '<p class="tcl__n--q">Awake ' + t_dur(d.awake * 6e4) + (live.awake ? " so far" : " before bed") + "</p>" +
       '<div class="tact"><div class="tact__hd"><span>Category</span><span>Time</span><span>' + (tracked ? "% tracked" : "% awake") + "</span></div>" + rows + "</div>" +
-      '<span class="bsw"><button type="button" data-b="awake" aria-pressed="' + !tracked + '">of awake<sup>^</sup></button>' +
-      '<button type="button" data-b="tracked" aria-pressed="' + tracked + '">of tracked<sup>^</sup></button></span>' +
-      '<p class="tact__f"><span><sup class="tmk">^</sup>% of B&rsquo;s awake time' + (live.awake ? " today so far" : " that day") + ".</span>" +
-      '<span><sup class="tmk">^</sup>% of B&rsquo;s tracked time' + (live.awake ? " today so far" : " that day") + ".</span></p>";
+      '<span class="bsw" role="group" aria-label="Activity percentage basis">' +
+        '<button type="button" data-b="awake" aria-pressed="' + !tracked + '">Of awake time</button>' +
+        '<button type="button" data-b="tracked" aria-pressed="' + tracked + '">Of tracked time</button></span>';
+  }
+
+  function downtime(night, now) {
+    if (!night || !night.from) {
+      return '<div class="tcl__v tcl__v--word"><span class="tq">No night recorded</span></div>';
+    }
+
+    var open = !night.to;
+    var bedMs = open ? now - night.from : night.to - night.from;
+    var bed = '<div class="tsum__r"><span class="tsum__n tsum__n--tot"' + (open ? " data-bed" : "") + ">" +
+      t_dur(bedMs) + '</span><span class="tsum__l">in bed' + (open ? " so far" : "") + "</span></div>" +
+      '<p class="tcl__n--q">' + (open ? "Since " : "") + t_there(night.from, live.tz) +
+      (open ? "" : " – " + t_there(night.to, live.tz)) + " · Self-reported</p>";
+
+    if (open || !Number.isFinite(night.asleep)) {
+      return '<div class="tsum">' + bed + '</div><p class="tnote">' +
+        (open ? "Sleep time is available after waking." : "No sleep reading available.") + "</p>";
+    }
+
+    var times = night.sleepFrom && night.sleepTo
+      ? t_there(night.sleepFrom, live.tz) + " – " + t_there(night.sleepTo, live.tz) + " · " : "";
+    return '<div class="tcl__v">' + t_dur(night.asleep * 6e4) + '<small>asleep</small></div>' +
+      '<p class="tcl__n--q">' + times + 'Oura</p><div class="tdown__bed">' + bed + "</div>";
   }
 
   function render() {
     var now = new Date();
-    var where = [live.city, live.country].filter(Boolean).map(esc).join(", ");
+    var where = [live.city, live.country].filter(function (place, i, places) {
+      return place && places.indexOf(place) === i;
+    }).map(esc).join(", ");
 
     var pair = live.awake
-      ? 'B is awake<span class="tpres__slash">/</span><span class="tpres__off">asleep</span>'
-      : 'B is <span class="tpres__off">awake</span><span class="tpres__slash">/</span>asleep';
+      ? 'B is up<span class="tpres__slash">/</span><span class="tpres__off">in bed</span>'
+      : 'B is <span class="tpres__off">up</span><span class="tpres__slash">/</span>in bed';
 
-    var state = live.awake ? "Awake" : "Asleep";
+    var state = live.awake ? "Up" : "In bed";
 
     var sub = live.since
       ? state + ' for <span data-dur>' + elapsed() + "</span> &middot; since " + t_there(live.since, live.tz) + " " + t_offset(live.tz)
       : state;
+    if (live.asOf) sub += " &middot; as of " + t_there(live.asOf, live.tz);
 
-    var attention = live.awake
-      ? (live.category ? esc(categoryLabel(live.category)) : "Nothing tracked right now")
-      : "B’s in dreamland";
+    var attention = live.awake && live.category ? esc(categoryLabel(live.category)) : "Nothing tracked";
 
     var pres = '<div class="tpres">' +
       '<h2 class="tpres__h">' + pair + "</h2>" +
@@ -334,7 +363,7 @@
 
         marks = '<span class="tsc__tick" style="left:' + ((tk[0] / mx) * 100) + '%"></span>' +
           '<span class="tsc__tick" style="left:' + ((tk[1] / mx) * 100) + '%"></span>';
-        label = '<div class="tsc__lab"><span style="left:' + (((tk[0] + tk[1]) / 2 / mx) * 100) + '%">' + t_range(tk, "kcal") + "</span></div>";
+        label = '<div class="tsc__lab"><span style="left:clamp(4.5em,' + (((tk[0] + tk[1]) / 2 / mx) * 100) + '%,calc(100% - 4.5em))">' + t_range(tk, "kcal") + "</span></div>";
         togo = '<p class="tsc__s">' + sk.s.charAt(0).toUpperCase() + sk.s.slice(1) + "</p>";
       }
 
@@ -370,7 +399,7 @@
 
     // The month's rent, subscriptions and insurance spread over its days. Config
     // rather than ledger rows, shared with RESOURCES so the two cannot disagree.
-    var monthKey = t_dayKey(now, live.tz).slice(0, 7);
+    var monthKey = t_dayKey(live.asOf || now, live.tz).slice(0, 7);
     var daysInMonth = new Date(+monthKey.slice(0, 4), +monthKey.slice(5, 7), 0).getDate();
     var dailyFixed = shared ? shared.monthTotal(monthKey) / daysInMonth : null;
 
@@ -468,19 +497,7 @@
         : '<p class="tcl__n tcl__n--sub"><b>' + bf.toFixed(1) + "%</b> body fat" +
           (live.body.on ? " " + t_when(live.body.on, now, live.tz) : "") + "</p>"));
 
-    // Still in bed: the night has no end yet, so count from bedtime to now.
-    var inBed = live.night && !live.night.to;
-    var bedMs = live.night ? (inBed ? now - live.night.from : live.night.min * 6e4) : 0;
-
-    var down = cell("Downtime", "var(--d-blue)",
-      (live.night
-        ? '<div class="tcl__v"><span data-bed>' + t_dur(bedMs) + "</span>" +
-          '<small>in bed' + (inBed ? " so far" : "") + '<sup class="tmk">^</sup></small></div>' +
-          '<p class="tcl__n--q">From ' + t_there(live.night.from, live.tz) + " to " +
-          (inBed ? "now" : t_there(live.night.to, live.tz)) + "</p>"
-        : '<div class="tcl__v tcl__v--word"><span class="tq">not recorded</span></div>') +
-      '<p class="tsp__small">Time asleep <span class="tq">Xh XXm</span> <span class="tsoon">Coming soon</span></p>' +
-      '<p class="tnote"><sup>^</sup>Time in bed is self-reported. Time asleep is device-recorded — coming soon (pending device procurement).</p>');
+    var down = cell("Downtime", "var(--d-blue)", downtime(live.night, live.asOf || now));
 
     var act = cell("Activity", "var(--d-teal)", '<div class="tactwrap">' + actInner() + "</div>");
 
@@ -498,12 +515,14 @@
   }
 
   function load() {
+    if (loading) return;
     if (!settings.url) {
       showFailure("server");
       return;
     }
 
-    fetch(settings.url, { credentials: "omit" })
+    loading = true;
+    fetch(settings.url, { credentials: "omit", cache: "no-store" })
       .then(function (response) {
         if (!response.ok) {
           throw new Error(String(response.status));
@@ -525,7 +544,8 @@
         if (!rendered) {
           showFailure(shared.failureKind(error));
         }
-      });
+      })
+      .finally(function () { loading = false; });
   }
 
   panel.addEventListener("click", function (event) {
@@ -545,10 +565,12 @@
     todayTab.addEventListener("click", load);
   }
 
+  // Let main.js select the panel first, including the default tab on Back.
+  function loadIfVisible() {
+    if (!panel.hidden) load();
+  }
   window.addEventListener("hashchange", function () {
-    if (window.location.hash.replace(/^#/, "").toLowerCase() === "today") {
-      load();
-    }
+    window.requestAnimationFrame(loadIfVisible);
   });
 
   setInterval(function () {
@@ -561,6 +583,8 @@
     panel.querySelectorAll("[data-clock]").forEach(function (node) {
       node.textContent = t_there(now, live.tz);
     });
+
+    if (live.asOf) return;
 
     if (live.since) {
       panel.querySelectorAll("[data-dur]").forEach(function (node) {
@@ -581,5 +605,14 @@
     }
   }, 10000);
 
-  load();
+  // A delayed snapshot advances only when new source data arrives.
+  setInterval(function () {
+    if (!panel.hidden && !document.hidden && live && live.asOf) load();
+  }, 60000);
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", loadIfVisible);
+  } else {
+    loadIfVisible();
+  }
 })();

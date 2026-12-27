@@ -2,8 +2,7 @@
 /**
  * Status page template.
  *
- * TODAY, BODY, FUEL and RESOURCES are each rendered by their own script from the
- * status API; MIND shows an under-construction card until it is built. Every
+ * Each configured dashboard is rendered by its own script. Every
  * live panel ships with a skeleton already in it, which its script clears once
  * the first render lands.
  *
@@ -28,6 +27,7 @@ $status_tabs = array(
 		'desc'  => __( 'now · current', 'awhitepen' ),
 	),
 	array(
+		'live'  => wp_script_is( 'awhitepen-mind', 'enqueued' ),
 		'slug'  => 'mind',
 		'label' => __( 'MIND', 'awhitepen' ),
 		'desc'  => __( 'focus · attention · sleep', 'awhitepen' ),

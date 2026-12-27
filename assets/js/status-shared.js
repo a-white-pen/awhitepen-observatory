@@ -142,7 +142,7 @@
     var place = city ? esc(city) + " (" + t_offset(tz) + ")" : t_offset(tz);
 
     return '<div class="wfoot"><span>' + lead + " " + place + " \u00b7 where B currently is</span>" +
-      "<span>15-minute delay by design</span></div>";
+      "<span>Delayed by at least 15 minutes</span></div>";
   }
 
   /* ---------- B's macro targets ---------- */
